@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block isi %}
+<div class="kotak"><h1>Status akun (hanya baca)</h1>
+<p class="info">Bantu mahasiswa yang akunnya terkunci dengan menjelaskan kondisinya. Pembukaan kunci dilakukan admin lab.</p>
+<div class="tabel"><table><tr><th>Username</th><th>Peran</th><th>Status</th></tr>
+{% for a in akun %}<tr><td>{{ a[0] }}</td><td>{{ a[1] }}</td><td><span class="lencana {{ a[2] }}">{{ a[2] }}</span></td></tr>{% endfor %}
+</table></div></div>
+{% endblock %}
