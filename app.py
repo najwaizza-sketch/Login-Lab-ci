@@ -141,6 +141,5 @@ def logout():
     session.clear()
     return redirect("/")
 
-if __name__ == "__main__":
-    init_db()
-    app.run(host=HOST, port=PORT, debug=False)
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)
