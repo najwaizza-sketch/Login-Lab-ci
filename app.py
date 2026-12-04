@@ -41,6 +41,8 @@ def init_db():
         username TEXT, ip TEXT, hasil TEXT);
     CREATE TABLE IF NOT EXISTS notifikasi(id INTEGER PRIMARY KEY, waktu TEXT,
         username TEXT, pesan TEXT);
+    CREATE TABLE IF NOT EXISTS login_lockouts(username TEXT, ip TEXT,
+        locked_until TEXT, reset_at TEXT, PRIMARY KEY (username, ip));
     """)
     if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         akun = [("mhs00%d" % i, "mhs00%dpass" % i, "mahasiswa") for i in range(1, 6)]
@@ -56,19 +58,23 @@ def catat(username, ip, hasil):
                  (sekarang(), username, ip, hasil))
     db().commit()
 
-def hitung_gagal(username, reset_at):
+def hitung_gagal(username, ip, reset_at):
     awal = (datetime.now() - timedelta(minutes=JENDELA_MENIT)).strftime(FMT)
-    r = db().execute("SELECT MAX(waktu) m FROM login_log WHERE username=? AND hasil='sukses'",
-                     (username,)).fetchone()
-    for batas in (r["m"], reset_at):      # login sukses / buka kunci manual mereset hitungan
+    r = db().execute("SELECT MAX(waktu) m FROM login_log WHERE username=? AND ip=? AND hasil='sukses'",
+                     (username, ip)).fetchone()
+    for batas in (r["m"], reset_at):      # login sukses / buka kunci manual pada IP ini mereset hitungan
         if batas and batas > awal:
             awal = batas
-    return db().execute("SELECT COUNT(*) c FROM login_log WHERE username=? AND hasil='gagal' AND waktu>?",
-                        (username, awal)).fetchone()["c"]
+    return db().execute("SELECT COUNT(*) c FROM login_log WHERE username=? AND ip=? AND hasil='gagal' AND waktu>?",
+                        (username, ip, awal)).fetchone()["c"]
 
 def sisa_menit(locked_until):
     detik = (datetime.strptime(locked_until, FMT) - datetime.now()).total_seconds()
     return max(1, math.ceil(detik / 60))
+
+def get_ip():
+    xff = request.headers.get("X-Forwarded-For")
+    return xff.split(",")[0].strip() if xff else (request.remote_addr or "127.0.0.1")
 
 @app.route("/", methods=["GET", "POST"])
 def login():
@@ -76,25 +82,32 @@ def login():
     if request.method == "POST":
         u = request.form["username"].strip()
         p = request.form["password"]
-        ip = request.remote_addr
+        ip = get_ip()
         user = db().execute("SELECT * FROM users WHERE username=?", (u,)).fetchone()
-        if user and user["locked_until"] and sekarang() < user["locked_until"]:
-            catat(u, ip, "terkunci")      # respons memengaruhi autentikasi
-            pesan = "Akun terkunci sementara, coba lagi dalam %d menit." % sisa_menit(user["locked_until"])
+        kunci = db().execute("SELECT * FROM login_lockouts WHERE username=? AND ip=?", (u, ip)).fetchone()
+        if user and kunci and kunci["locked_until"] and sekarang() < kunci["locked_until"]:
+            catat(u, ip, "terkunci")      # tolak akses khusus dari IP yang terkunci
+            pesan = "Akun terkunci sementara pada IP ini, coba lagi dalam %d menit." % sisa_menit(kunci["locked_until"])
         elif user and check_password_hash(user["password"], p):
+            db().execute("DELETE FROM login_lockouts WHERE username=? AND ip=?", (u, ip))
             catat(u, ip, "sukses")
             session["user"], session["role"] = u, user["role"]
             return redirect("/dashboard")
         else:
             catat(u, ip, "gagal")
-            if user and hitung_gagal(u, user["reset_at"]) > BATAS_GAGAL:
+            reset_at = kunci["reset_at"] if kunci else None
+            if user and hitung_gagal(u, ip, reset_at) > BATAS_GAGAL:
                 sampai = (datetime.now() + timedelta(minutes=KUNCI_MENIT)).strftime(FMT)
-                db().execute("UPDATE users SET locked_until=? WHERE username=?", (sampai, u))
+                db().execute("""
+                    INSERT INTO login_lockouts(username, ip, locked_until, reset_at)
+                    VALUES(?,?,?,?)
+                    ON CONFLICT(username, ip) DO UPDATE SET locked_until=excluded.locked_until
+                """, (u, ip, sampai, reset_at))
                 db().execute("INSERT INTO notifikasi(waktu,username,pesan) VALUES(?,?,?)",
-                             (sekarang(), u, "Akun %s dikunci %d menit: gagal login lebih dari %d kali dalam %d menit (IP %s)."
-                              % (u, KUNCI_MENIT, BATAS_GAGAL, JENDELA_MENIT, ip)))
+                             (sekarang(), u, "Akun %s dari IP %s dikunci %d menit: gagal login lebih dari %d kali dalam %d menit."
+                              % (u, ip, KUNCI_MENIT, BATAS_GAGAL, JENDELA_MENIT)))
                 db().commit()
-                pesan = "Akun terkunci sementara, coba lagi dalam %d menit." % KUNCI_MENIT
+                pesan = "Akun terkunci sementara pada IP ini, coba lagi dalam %d menit." % KUNCI_MENIT
             else:
                 pesan = "Username atau password salah."
     return render_template("login.html", pesan=pesan)
@@ -113,9 +126,12 @@ def mahasiswa():
 def asisten():
     if session.get("role") != "asisten":
         return redirect("/")
-    rows = db().execute("SELECT username, role, locked_until FROM users ORDER BY id").fetchall()
+    rows = db().execute("SELECT username, role FROM users ORDER BY id").fetchall()
     now = sekarang()
-    akun = [(r["username"], r["role"], "terkunci" if r["locked_until"] and now < r["locked_until"] else "aktif") for r in rows]
+    locked_users = {r["username"] for r in db().execute(
+        "SELECT DISTINCT username FROM login_lockouts WHERE locked_until > ?", (now,)
+    ).fetchall()}
+    akun = [(r["username"], r["role"], "terkunci" if r["username"] in locked_users else "aktif") for r in rows]
     return render_template("asisten.html", user=session["user"], akun=akun)
 
 @app.route("/admin")
@@ -125,14 +141,16 @@ def admin():
     log = db().execute("SELECT * FROM login_log ORDER BY id DESC LIMIT 50").fetchall()
     notif = db().execute("SELECT * FROM notifikasi ORDER BY id DESC LIMIT 20").fetchall()
     now = sekarang()
-    terkunci = [r["username"] for r in db().execute("SELECT username, locked_until FROM users").fetchall()
-                if r["locked_until"] and now < r["locked_until"]]
+    terkunci = db().execute(
+        "SELECT username, ip FROM login_lockouts WHERE locked_until > ?", (now,)
+    ).fetchall()
     return render_template("admin.html", user=session["user"], log=log, notif=notif, terkunci=terkunci)
 
-@app.route("/admin/buka/<username>", methods=["POST"])
-def buka(username):
+@app.route("/admin/buka/<username>/<ip>", methods=["POST"])
+def buka(username, ip):
     if session.get("role") == "admin":
-        db().execute("UPDATE users SET locked_until=NULL, reset_at=? WHERE username=?", (sekarang(), username))
+        db().execute("UPDATE login_lockouts SET locked_until=NULL, reset_at=? WHERE username=? AND ip=?",
+                     (sekarang(), username, ip))
         db().commit()
     return redirect("/admin")
 
@@ -142,4 +160,5 @@ def logout():
     return redirect("/")
 
 if __name__ == '__main__':
+    init_db()
     app.run(host='0.0.0.0', port=5000, debug=True)

@@ -4,7 +4,7 @@
 {% if notif %}<ul>{% for n in notif %}<li>{{ n.waktu }} - {{ n.pesan }}</li>{% endfor %}</ul>
 {% else %}<p>Belum ada notifikasi.</p>{% endif %}</div>
 <div class="kotak"><h2>Akun yang sedang terkunci</h2>
-{% for t in terkunci %}<form class="kunci-baris" method="post" action="/admin/buka/{{ t }}"><b>{{ t }}</b> <button type="submit">Buka kunci</button></form>
+{% for t in terkunci %}<form class="kunci-baris" method="post" action="/admin/buka/{{ t.username }}/{{ t.ip }}"><b>{{ t.username }}</b> (IP: {{ t.ip }}) <button type="submit">Buka kunci</button></form>
 {% else %}<p>Tidak ada akun terkunci.</p>{% endfor %}</div>
 <div class="kotak"><h2>Log login (50 terakhir)</h2><div class="tabel">
 <table><tr><th>Waktu</th><th>Username</th><th>IP</th><th>Hasil</th></tr>
