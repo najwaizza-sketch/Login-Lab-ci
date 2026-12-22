@@ -1,5 +1,6 @@
 name: Login-Lab CI/CD Pipeline
 
+
 on:
   push:
     branches: [ "main" ]
@@ -7,62 +8,176 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+
 jobs:
   build:
     name: Build Application & Docker Image
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
+
+name: Set up Python 3.10
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
-      - name: Install Dependencies
+
+name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build Docker Image
-        run: docker build -t login-lab-app .
 
-  test-and-check:
-    name: Test & Security Smoke Check
+name: Build Docker Image
+        run: docker build -t login-lab-app:${{ github.sha }} .
+
+
+name: Save Docker Image to Archive
+        run: docker save login-lab-app:${{ github.sha }} | gzip > login-lab-image.tar.gz
+
+
+name: Upload Image Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: login-lab-image
+          path: login-lab-image.tar.gz
+          retention-days: 1
+
+
+  syntax-check:
+    name: Syntax & Code Check
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
+
+name: Set up Python 3.10
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
-      - name: Static Syntax Check
-        run: python -m compileall app.py
 
-      - name: Container Smoke Test (HTTP 200 Check)
+name: Static Syntax Check
+        run: python -m compileall -q app.py
+
+
+name: Check Project Structure
         run: |
-          cp .env.example .env || echo "SECRET_KEY=ci-test-secret-key" > .env
-          docker build -t login-lab-app .
-          docker run -d --name login-lab-ci --env-file .env -p 5000:5000 login-lab-app
-          sleep 5
-          curl -f -I http://localhost:5000
-          docker stop login-lab-ci
+          test -f app.py
+          test -f requirements.txt
+          test -f Dockerfile
+          test -d templates
+          echo "OK: Struktur file utama lengkap."
 
-  deploy:
-    name: Deploy Verification (Main Branch)
-    needs: test-and-check
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+  security-check:
+    name: Security & Secret Check
+    needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Tag Release Docker Image
+
+name: Check No Tracked .env File
         run: |
-          docker build -t login-lab-app:${{ github.sha }} .
+          if git ls-files --error-unmatch .env > /dev/null 2>&1; then
+            echo "ERROR: File .env terdeteksi ikut ter-commit!"
+            exit 1
+          fi
+          echo "OK: File .env tidak ikut ter-commit."
+
+
+name: Check No Private Key Leaked
+        run: |
+          if grep -rnE "BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY" --exclude-dir=.git --exclude-dir=.github --exclude="database.db" . > /dev/null 2>&1; then
+            echo "ERROR: Terdeteksi indikasi private key di repository!"
+            exit 1
+          fi
+          echo "OK: Tidak ada private key terdeteksi."
+
+
+name: Verify Security Config Templates
+        run: |
+          test -f .env.example
+          test -f .dockerignore
+          echo "OK: .env.example dan .dockerignore tersedia."
+
+
+  smoke-test:
+    name: Container Smoke Test
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+name: Checkout Repository
+        uses: actions/checkout@v4
+
+
+name: Download Image Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: login-lab-image
+
+
+name: Load Docker Image
+        run: gunzip -c login-lab-image.tar.gz | docker load
+
+
+name: Run Smoke Test (HTTP 200 Check)
+        run: |
+          cp .env.example .env || echo "SECRET_KEY=ci-test-secret-key" > .env
+          docker run -d --name login-lab-smoke --env-file .env -p 5000:5000 login-lab-app:${{ github.sha }}
+          sleep 5
+          curl -f -I http://localhost:5000
+          docker stop login-lab-smoke
+          docker rm login-lab-smoke
+
+
+  deploy:
+    name: Deploy Verification & Tagging
+    needs: [ syntax-check, security-check, smoke-test ]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+name: Download Image Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: login-lab-image
+
+
+name: Load & Tag Release Image
+        run: |
+          gunzip -c login-lab-image.tar.gz | docker load
+          docker tag login-lab-app:${{ github.sha }} login-lab-app:latest
           docker images login-lab-app
+
+
+  health-check:
+    name: Post-Deploy Health Check
+    needs: deploy
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+name: Checkout Repository
+        uses: actions/checkout@v4
+
+
+name: Download Image Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: login-lab-image
+
+
+name: Verify Deployed Container Health
+        run: |
+          gunzip -c login-lab-image.tar.gz | docker load
+          cp .env.example .env || echo "SECRET_KEY=ci-test-secret-key" > .env
+          docker run -d --name login-lab-prod --env-file .env -p 5000:5000 login-lab-app:${{ github.sha }}
+          sleep 5
+          curl -f -I http://localhost:5000
+          docker stop login-lab-prod
+          docker rm login-lab-prod
