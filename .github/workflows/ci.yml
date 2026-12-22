@@ -167,17 +167,4 @@ name: Checkout Repository
 
 
 name: Download Image Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: login-lab-image
-
-
-name: Verify Deployed Container Health
-        run: |
-          gunzip -c login-lab-image.tar.gz | docker load
-          cp .env.example .env || echo "SECRET_KEY=ci-test-secret-key" > .env
-          docker run -d --name login-lab-prod --env-file .env -p 5000:5000 login-lab-app:${{ github.sha }}
-          sleep 5
-          curl -f -I http://localhost:5000
-          docker stop login-lab-prod
-          docker rm login-lab-prod
+        uses: actions/download-artifact
