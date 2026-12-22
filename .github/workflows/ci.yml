@@ -113,7 +113,7 @@ jobs:
           cp .env.example .env || echo "SECRET_KEY=ci-test-secret-key" > .env
           docker run -d --name login-lab-smoke --env-file .env -p 5000:5000 login-lab-app:${{ github.sha }}
           sleep 5
-          curl -f -I http://localhost:5000/halaman-salah
+          curl -f -I http://localhost:5000
           docker stop login-lab-smoke
           docker rm login-lab-smoke
 
