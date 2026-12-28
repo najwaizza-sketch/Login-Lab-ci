@@ -5,7 +5,7 @@ from flask import Flask, render_template, request, redirect, session, g
 from werkzeug.security import generate_password_hash, check_password_hash
 
 # ===== Pengaturan aturan (hasil analisis keamanan vs kemudahan) =====
-BATAS_GAGAL = 3       # kunci jika gagal LEBIH DARI 3 kali
+BATAS_GAGAL = 3       # kunci jika gagal >= 3 kali
 JENDELA_MENIT = 10     # ...dalam 10 menit terakhir
 KUNCI_MENIT = 10       # lama akun dikunci
 # ===== Jaringan lab =====
@@ -96,7 +96,7 @@ def login():
         else:
             catat(u, ip, "gagal")
             reset_at = kunci["reset_at"] if kunci else None
-            if user and hitung_gagal(u, ip, reset_at) > BATAS_GAGAL:
+            if user and hitung_gagal(u, ip, reset_at) >= BATAS_GAGAL:
                 sampai = (datetime.now() + timedelta(minutes=KUNCI_MENIT)).strftime(FMT)
                 db().execute("""
                     INSERT INTO login_lockouts(username, ip, locked_until, reset_at)
@@ -104,7 +104,7 @@ def login():
                     ON CONFLICT(username, ip) DO UPDATE SET locked_until=excluded.locked_until
                 """, (u, ip, sampai, reset_at))
                 db().execute("INSERT INTO notifikasi(waktu,username,pesan) VALUES(?,?,?)",
-                             (sekarang(), u, "Akun %s dari IP %s dikunci %d menit: gagal login lebih dari %d kali dalam %d menit."
+                             (sekarang(), u, "Akun %s dari IP %s dikunci %d menit: gagal login %d kali dalam %d menit."
                               % (u, ip, KUNCI_MENIT, BATAS_GAGAL, JENDELA_MENIT)))
                 db().commit()
                 pesan = "Akun terkunci sementara pada IP ini, coba lagi dalam %d menit." % KUNCI_MENIT
