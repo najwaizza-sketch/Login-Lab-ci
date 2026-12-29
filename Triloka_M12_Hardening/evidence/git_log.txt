@@ -1,0 +1,10 @@
+﻿7491513 Ubah ambang lockout menjadi >= 3 kali gagal login
+e60bbe9 ci: restore smoke test endpoint
+fdc0ef5 Change curl endpoint in CI workflow (fail)
+460dff6 Refactor CI/CD pipeline for improved clarity
+eb6af7b ci: fix yaml syntax and indentation
+3794be0 ci: expand pipeline into branching workflow
+c7c21fb ci: add github actions workflow for login-lab
+81bef2f fix: scope lockout per username and client IP to prevent lockout DoS
+2b90942 fix: update host to 0.0.0.0 for docker
+3941824 feat: setup venv, requirements, and env configuration
